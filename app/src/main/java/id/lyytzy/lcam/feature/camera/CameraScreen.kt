@@ -1,260 +1,218 @@
 package id.lyytzy.lcam.feature.camera
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import id.lyytzy.lcam.core.designsystem.GlassButton
 import id.lyytzy.lcam.core.designsystem.GlassCapsule
-import id.lyytzy.lcam.core.designsystem.GlassColors
 import id.lyytzy.lcam.core.designsystem.GlassShutterButton
-import id.lyytzy.lcam.domain.model.ProcessingStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import id.lyytzy.lcam.core.designsystem.LcamGlassTokens
+import id.lyytzy.lcam.processing.pipeline.ProcessingStatus
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 @Composable
 fun CameraScreen(
-    bottomContentPadding: androidx.compose.ui.unit.Dp,
     onOpenGallery: () -> Unit,
-    viewModel: CameraViewModel = viewModel(),
+    onOpenAiStudio: () -> Unit,
+    onOpenLut: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    var hasPermission by remember {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasCameraPermission by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED,
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        hasPermission = it
-    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted -> hasCameraPermission = granted }
+
     LaunchedEffect(Unit) {
-        if (!hasPermission) launcher.launch(Manifest.permission.CAMERA)
+        if (!hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
-    if (!hasPermission) {
-        PermissionRationale(onRequest = { launcher.launch(Manifest.permission.CAMERA) })
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var cameraSelector by remember { mutableStateOf(CameraSelector.DEFAULT_BACK_CAMERA) }
+    var processingStatus by remember { mutableStateOf<ProcessingStatus?>(null) }
+    var showGrid by remember { mutableStateOf(false) }
+    var flashEnabled by remember { mutableStateOf(false) }
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    DisposableEffect(Unit) {
+        onDispose { cameraExecutor.shutdown() }
+    }
+
+    if (!hasCameraPermission) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Camera permission required", color = LcamGlassTokens.Dark.textPrimary)
+        }
         return
     }
 
-    val ui by viewModel.ui.collectAsStateWithLifecycle()
-    val caps by viewModel.capabilities.collectAsStateWithLifecycle()
-    val processing by viewModel.processing.collectAsStateWithLifecycle()
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
-    }
-
-    // Rebind hanya saat lensa berganti (flash & zoom diatur tanpa rebind).
-    LaunchedEffect(ui.lensFacing) {
-        viewModel.engine.bind(
-            owner = lifecycleOwner,
-            previewView = previewView,
-            lensFacing = ui.lensFacing,
-            flashMode = ui.flashMode,
-            onError = viewModel::onCameraError,
-        )
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
         AndroidView(
-            factory = { previewView },
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        viewModel.engine.focusAt(previewView, offset.x, offset.y)
+            factory = { ctx ->
+                val previewView = PreviewView(ctx)
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                cameraProviderFuture.addListener({
+                    val cameraProvider = cameraProviderFuture.get()
+                    val preview = Preview.Builder().build().also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
                     }
-                },
+                    imageCapture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .build()
+
+                    try {
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            cameraSelector,
+                            preview,
+                            imageCapture
+                        )
+                    } catch (e: Exception) {
+                        Log.e("CameraScreen", "Binding failed", e)
+                    }
+                }, ContextCompat.getMainExecutor(ctx))
+                previewView
+            },
+            modifier = Modifier.fillMaxSize(),
+            update = { /* selector changes handled via recompose if needed */ }
         )
 
-        // Kontrol atas
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (caps.hasFlash) {
-                GlassButton(text = flashLabel(ui.flashMode), onClick = viewModel::cycleFlash)
-            } else {
-                GlassCapsule { Text("Tanpa flash", color = GlassColors.TextSecondary, fontSize = 13.sp) }
-            }
-            ProcessingChip(processing?.status, processing?.errorMessage)
+        if (showGrid) {
+            GridOverlay()
         }
 
-        // Kontrol bawah
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
+        // Top floating controls
+        Row(
+            Modifier
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(bottom = bottomContentPadding + 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            ZoomSelector(
-                minZoom = caps.minZoomRatio,
-                maxZoom = caps.maxZoomRatio,
-                current = ui.zoomRatio,
-                onSelect = viewModel::setZoom,
-            )
-
-            ui.errorMessage?.let { msg ->
-                GlassCapsule(onClick = viewModel::dismissError) {
-                    Text(msg, color = GlassColors.Error, fontSize = 13.sp, textAlign = TextAlign.Center)
+            GlassCapsule(isDark = true) {
+                Text("Lcam", color = LcamGlassTokens.Dark.textPrimary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassCapsule(isDark = true, onClick = { showGrid = !showGrid }) {
+                    Text(if (showGrid) "Grid On" else "Grid", color = LcamGlassTokens.Dark.textPrimary)
+                }
+                GlassCapsule(isDark = true, onClick = { flashEnabled = !flashEnabled }) {
+                    Text(if (flashEnabled) "Flash On" else "Flash", color = LcamGlassTokens.Dark.textPrimary)
+                }
+                GlassCapsule(isDark = true, onClick = onOpenLut) {
+                    Text("LUT", color = LcamGlassTokens.Dark.textPrimary)
+                }
+                GlassCapsule(isDark = true, onClick = onOpenSettings) {
+                    Text("⚙", color = LcamGlassTokens.Dark.textPrimary)
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LastPhotoThumbnail(uri = ui.lastSavedUri, onClick = onOpenGallery)
-                GlassShutterButton(onClick = viewModel::capture, isBusy = ui.isCapturing)
-                GlassButton(text = "Balik", onClick = viewModel::toggleLens)
+        // Bottom controls
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            processingStatus?.let {
+                Text(it.name, color = LcamGlassTokens.accentMint)
+                Spacer(Modifier.height(12.dp))
             }
-        }
-    }
-}
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassCapsule(isDark = true, onClick = onOpenGallery) {
+                    Text("Gallery", color = LcamGlassTokens.Dark.textPrimary)
+                }
 
-private fun flashLabel(mode: Int): String = when (mode) {
-    ImageCapture.FLASH_MODE_AUTO -> "Flash: Auto"
-    ImageCapture.FLASH_MODE_ON -> "Flash: On"
-    else -> "Flash: Off"
-}
-
-@Composable
-private fun ProcessingChip(status: ProcessingStatus?, error: String?) {
-    val text = when (status) {
-        null -> return
-        ProcessingStatus.COMPLETED -> "Tersimpan"
-        ProcessingStatus.FAILED -> "Gagal: ${error ?: "tidak diketahui"} (original aman)"
-        else -> "Memproses: ${status.name.lowercase().replace('_', ' ')}"
-    }
-    GlassCapsule {
-        Text(text, color = GlassColors.TextPrimary, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun ZoomSelector(
-    minZoom: Float,
-    maxZoom: Float,
-    current: Float,
-    onSelect: (Float) -> Unit,
-) {
-    val presets = listOf(0.5f, 1f, 2f, 5f).filter { it >= minZoom - 0.01f && it <= maxZoom + 0.01f }
-    if (presets.size < 2) return
-    GlassCapsule(contentPadding = androidx.compose.foundation.layout.PaddingValues(6.dp)) {
-        presets.forEach { z ->
-            val selected = kotlin.math.abs(current - z) < 0.05f
-            GlassButton(
-                text = if (z < 1f) "${z}x" else "${z.toInt()}x",
-                onClick = { onSelect(z) },
-                selected = selected,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LastPhotoThumbnail(uri: Uri?, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
-        value = if (uri == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(
-                            stream,
-                            null,
-                            BitmapFactory.Options().apply { inSampleSize = 8 },
+                GlassShutterButton(
+                    onCapture = {
+                        takePhoto(
+                            context = context,
+                            imageCapture = imageCapture,
+                            executor = cameraExecutor,
+                            onStatus = { processingStatus = it }
                         )
                     }
-                }.getOrNull()
+                )
+
+                GlassCapsule(isDark = true, onClick = {
+                    cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA)
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    else
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                }) {
+                    Text("↻", color = LcamGlassTokens.Dark.textPrimary)
+                }
             }
-        }
-    }
-    Box(
-        modifier = Modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .background(GlassColors.Fill)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        bitmap?.let {
-            Image(
-                bitmap = it.asImageBitmap(),
-                contentDescription = "Foto terakhir",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
     }
 }
 
-@Composable
-private fun PermissionRationale(onRequest: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            "Lcam memerlukan izin kamera untuk mengambil foto.",
-            color = GlassColors.TextPrimary,
-            textAlign = TextAlign.Center,
-        )
-        Box(modifier = Modifier.padding(top = 16.dp)) {
-            GlassButton(text = "Berikan izin", onClick = onRequest)
+private fun takePhoto(
+    context: Context,
+    imageCapture: ImageCapture?,
+    executor: ExecutorService,
+    onStatus: (ProcessingStatus) -> Unit
+) {
+    val capture = imageCapture ?: return
+    onStatus(ProcessingStatus.CAPTURING)
+
+    val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+    val photoFile = File(context.filesDir, "LCAM_$name.jpg")
+
+    val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
+
+    capture.takePicture(
+        outputOptions,
+        executor,
+        object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                onStatus(ProcessingStatus.ANALYZING)
+                Log.d("CameraScreen", "Original photo saved: ${photoFile.absolutePath}")
+                // Phase 3+: enqueue to ImageProcessingPipeline
+                onStatus(ProcessingStatus.COMPLETED)
+            }
+
+            override fun onError(exc: ImageCaptureException) {
+                Log.e("CameraScreen", "Capture failed", exc)
+                onStatus(ProcessingStatus.FAILED)
+            }
         }
-    }
+    )
 }

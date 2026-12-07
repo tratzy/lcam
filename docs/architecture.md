@@ -1,25 +1,20 @@
-# Arsitektur Lcam
+# LCAM Architecture
 
-Clean Architecture + MVVM. Package dasar: `id.lyytzy.lcam`.
+## Layers
 
-| Package | Tanggung jawab |
-|---|---|
-| `core/designsystem` | Tema dan komponen Liquid Glass (GlassSurface, GlassCard, GlassCapsule, GlassButton, GlassShutterButton, GlassNavigationBar) |
-| `core/navigation` | NavHost 5 tujuan: Kamera, Galeri, AI Studio, LUT, Setelan |
-| `data/camera` | `CameraEngine`: bind CameraX, kontrol zoom/flash/fokus, simpan ke MediaStore, baca `CameraCharacteristics` |
-| `domain/model` | Model murni Kotlin: `ProcessingStatus`, `ProcessingRequest`, `ProcessingState` |
-| `processing/pipeline` | Interface `PhotoProcessor` dan `PassthroughPhotoProcessor` (tanpa AI) |
-| `processing/queue` | `ProcessingQueue`: antrian serial, status via `StateFlow` |
-| `feature/camera` | `CameraScreen` + `CameraViewModel` |
-| `di` | `AppContainer` (DI manual; dapat diganti Hilt nanti) |
+- **feature/** — Compose screens and ViewModels (MVVM)
+- **domain/** — Use cases and models (to be expanded)
+- **data/** — CameraX, Room, MediaStore, AI engines
+- **processing/** — Pipeline, queue, export
+- **core/** — Design system, navigation, utilities
 
-## Alur foto saat ini
+## Camera Flow
 
-Shutter -> `CameraEngine.takePicture` menyimpan original ke MediaStore -> `ProcessingQueue.submit`
--> `PhotoProcessor` -> status ditampilkan di UI. Original tidak pernah ditimpa; jika proses gagal,
-original tetap ada.
+1. `CameraScreen` binds CameraX Preview + ImageCapture.
+2. Shutter calls `ImageCapture.takePicture` → saves original JPEG to `filesDir`.
+3. Status moves through `ProcessingStatus`.
+4. Later phases enqueue the file to `ImageProcessingPipeline` (denoise → enhance → LUT → export to MediaStore).
 
-## Belum ada
+## Design System
 
-Room, WorkManager (persistensi antrian), LUT engine, model AI, galeri, editor, backend cloud.
-Folder `ai-models/`, `lut-presets/`, `backend/` masih kosong dan disiapkan untuk fase tersebut.
+Liquid Glass surfaces use RenderEffect blur on API 31+ and translucent fallback on lower versions. Blur is never applied continuously over the camera preview.
