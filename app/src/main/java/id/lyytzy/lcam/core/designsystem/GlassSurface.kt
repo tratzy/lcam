@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -58,26 +59,48 @@ fun GlassSurface(
     )
 }
 
+/** Shared glass card API for both the basic surface and camera-overlay call sites. */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
+    isDark: Boolean = true,
+    cornerRadius: Dp = LcamGlassTokens.radiusMedium,
+    blurRadius: Float = LcamGlassTokens.blurMedium,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    GlassSurface(modifier = modifier, shape = RoundedCornerShape(28.dp), content = content)
+    val surfaceColor = if (isDark) LcamGlassTokens.Dark.glassSurface else LcamGlassTokens.Light.glassSurface
+    val borderColor = if (isDark) LcamGlassTokens.Dark.border else LcamGlassTokens.Light.border
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(surfaceColor)
+            .border(0.6.dp, borderColor, RoundedCornerShape(cornerRadius)),
+        content = content,
+    )
 }
 
+/** Shared capsule API; supports both the dark/light overlay and selected-state call sites. */
 @Composable
 fun GlassCapsule(
     modifier: Modifier = Modifier,
+    isDark: Boolean = true,
     onClick: (() -> Unit)? = null,
     selected: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
+    val surfaceColor = if (isDark) LcamGlassTokens.Dark.glassSurface else LcamGlassTokens.Light.glassSurface
+    val borderColor = if (isDark) LcamGlassTokens.Dark.border else LcamGlassTokens.Light.border
     val clickable = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
-    GlassSurface(modifier = modifier, shape = CircleShape, selected = selected) {
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(surfaceColor)
+            .border(0.6.dp, borderColor, CircleShape)
+            .then(clickable)
+            .padding(contentPadding),
+    ) {
         Row(
-            modifier = clickable.padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             content = content,

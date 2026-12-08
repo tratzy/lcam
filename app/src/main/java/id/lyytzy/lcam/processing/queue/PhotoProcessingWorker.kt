@@ -5,8 +5,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import id.lyytzy.lcam.processing.pipeline.DefaultImageProcessingPipeline
-import id.lyytzy.lcam.processing.pipeline.ProcessingStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
@@ -23,7 +23,7 @@ class PhotoProcessingWorker(
         val pipeline = DefaultImageProcessingPipeline(applicationContext)
 
         val result = pipeline.process(originalPath) { status ->
-            setProgress(workDataOf("status" to status.name))
+            runBlocking { setProgress(workDataOf("status" to status.name)) }
         }
 
         if (result.isSuccess) Result.success() else Result.failure()
